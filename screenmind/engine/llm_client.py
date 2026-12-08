@@ -108,6 +108,11 @@ def chat(
         # generate(), chat_with_images() and transcribe_audio() all call chat().
         "cache_prompt": True,
     }
+    # A remote OpenAI-compatible server (LLAMA_SERVER_HOST pointing at a proxy)
+    # needs a model name and may need a key; llama-server needs neither.
+    if settings.llm_model:
+        payload["model"] = settings.llm_model
+    headers = {"Authorization": f"Bearer {settings.llm_api_key}"} if settings.llm_api_key else {}
 
     # Create a dedicated client for this request so it can be closed independently
     client = httpx.Client(timeout=timeout)
@@ -115,7 +120,7 @@ def chat(
         _active_client = client
 
     try:
-        response = client.post(url, json=payload)
+        response = client.post(url, json=payload, headers=headers)
         response.raise_for_status()
         data = response.json()
         return data["choices"][0]["message"]["content"]

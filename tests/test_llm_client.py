@@ -266,3 +266,38 @@ class TestHealthCheck:
         mock_get.return_value = MagicMock(status_code=503)
         status = get_server_status()
         assert status["status"] == "error"
+
+
+class TestRemoteOpenAICompatibleServer:
+    """LLAMA_SERVER_HOST may point at a remote OpenAI-compatible server (e.g. a
+    local proxy to Gemini). Such servers need a model name, and may need a key."""
+
+    def _post(self, mock_client_cls):
+        mock_resp = MagicMock()
+        mock_resp.json.return_value = {"choices": [{"message": {"content": "ok"}}]}
+        mock_resp.raise_for_status = MagicMock()
+        mock_client_cls.return_value.post.return_value = mock_resp
+        return mock_client_cls.return_value.post
+
+    @patch("screenmind.engine.llm_client.httpx.Client")
+    def test_no_model_or_auth_by_default(self, mock_client_cls):
+        post = self._post(mock_client_cls)
+        chat([{"role": "user", "content": "hi"}])
+        assert "model" not in post.call_args[1]["json"]
+        assert "Authorization" not in (post.call_args[1].get("headers") or {})
+
+    @patch("screenmind.engine.llm_client.httpx.Client")
+    def test_sends_configured_model(self, mock_client_cls):
+        from screenmind.config import settings
+        post = self._post(mock_client_cls)
+        with patch.object(settings, "llm_model", "gemini-4-hydrogen"):
+            chat([{"role": "user", "content": "hi"}])
+        assert post.call_args[1]["json"]["model"] == "gemini-4-hydrogen"
+
+    @patch("screenmind.engine.llm_client.httpx.Client")
+    def test_sends_bearer_key_when_set(self, mock_client_cls):
+        from screenmind.config import settings
+        post = self._post(mock_client_cls)
+        with patch.object(settings, "llm_api_key", "k-123"):
+            chat([{"role": "user", "content": "hi"}])
+        assert post.call_args[1]["headers"]["Authorization"] == "Bearer k-123"

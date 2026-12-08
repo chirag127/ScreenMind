@@ -222,6 +222,15 @@ class Settings(BaseSettings):
         default=5809,
         description="llama-server port",
     )
+    llm_model: Optional[str] = Field(
+        default=None,
+        description="Model name sent to an OpenAI-compatible server at LLAMA_SERVER_HOST "
+                    "(required by most remote servers, e.g. a proxy to Gemini). Unset for llama-server.",
+    )
+    llm_api_key: Optional[str] = Field(
+        default=None,
+        description="Bearer key for the server at LLAMA_SERVER_HOST, if it needs one",
+    )
     google_api_key: Optional[str] = Field(
         default=None,
         description="Google AI Studio API key (for api mode)",

@@ -503,8 +503,12 @@ class GemmaAnalyzer:
                 {"type": "text", "text": SPLIT_ANALYSIS_PROMPT + context_str},
                 {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}},
             ]},
-            {"role": "assistant", "content": "<think>\n</think>\n"},
         ]
+        # The empty-think prefill switches off Gemma's thinking on llama-server.
+        # Remote servers (LLM_MODEL set, e.g. Gemini) reject a trailing
+        # assistant message with HTTP 400, so send the user turn only.
+        if not settings.llm_model:
+            messages.append({"role": "assistant", "content": "<think>\n</think>\n"})
 
         # Flow: Gemma → parse → repair → regex → retry inference → fail
         for attempt in range(2):
