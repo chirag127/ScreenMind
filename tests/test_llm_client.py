@@ -476,3 +476,13 @@ class TestRemoteHealth:
         mock_get.side_effect = httpx.ConnectError("down")
         assert llm_mod.remote_probe() == "unreachable"
         assert get_server_status()["status"] == "unreachable"
+
+
+class TestSlotPolling:
+    def test_local_server_has_slots(self):
+        assert llm_mod.has_slot_endpoint() is True
+
+    def test_remote_has_no_slots(self, remote):
+        """llama-server's /slots doesn't exist remotely — polling it would add
+        a 10 s wait to every chat that pre-empts analysis."""
+        assert llm_mod.has_slot_endpoint() is False

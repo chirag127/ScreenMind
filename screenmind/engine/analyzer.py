@@ -321,9 +321,16 @@ class GemmaAnalyzer:
         if not self._initialized:
             if llm_client.is_available():
                 self._initialized = True
-                logger.info(f"Connected to llama-server at {settings.llama_server_host}")
+                logger.info(f"Connected to {self._backend_label()}")
             else:
-                raise ConnectionError(f"Cannot reach llama-server at {settings.llama_server_host}")
+                raise ConnectionError(f"Cannot reach {self._backend_label()}")
+
+    @staticmethod
+    def _backend_label() -> str:
+        from screenmind.config import is_remote_mode
+        if is_remote_mode(settings):
+            return f"remote model {settings.remote_model} at {settings.remote_host}"
+        return f"llama-server at {settings.llama_server_host}"
 
     def analyze_screenshot(
         self,

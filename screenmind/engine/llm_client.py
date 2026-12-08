@@ -77,6 +77,11 @@ def cancel_current_inference():
     logger.info("Inference cancelled (chat priority)")
 
 
+def has_slot_endpoint() -> bool:
+    """True when the backend is llama-server, which exposes /slots."""
+    return not is_remote_mode()
+
+
 def is_inference_active() -> bool:
     """Check if an inference request is currently in-flight."""
     with _client_lock:

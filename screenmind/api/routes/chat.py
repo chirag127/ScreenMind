@@ -455,7 +455,10 @@ async def chat_with_memory(request: Request):
         # ── Step 4: Gemma call ────────────────────────────────────
 
         # Pre-empt: cancel any in-flight analysis so chat gets GPU immediately
-        if _llm.is_inference_active():
+        if _llm.is_inference_active() and not _llm.has_slot_endpoint():
+            # Remote endpoint: closing the in-flight request is enough
+            _llm.cancel_current_inference()
+        elif _llm.is_inference_active():
             _llm.cancel_current_inference()
             yield send_progress("⏳ Waiting for GPU...")
             # Poll llama-server /slots until the slot is free (or timeout)
