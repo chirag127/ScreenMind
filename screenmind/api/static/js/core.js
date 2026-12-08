@@ -429,6 +429,15 @@ async function pollStatus() {
       _modelState.message = s.model.message || '';
       _modelState.externalModel = s.model.external_model || null;
       _modelState.external = !!s.model.external;
+      _modelState.remote = !!s.model.remote;
+      _modelState.remoteHost = s.model.remote_host || '';
+      const remoteEl = $('#remote-indicator');
+      if (remoteEl) {
+        remoteEl.hidden = !_modelState.remote;
+        remoteEl.textContent = _modelState.remote
+          ? '⚠ Remote model: data leaves this device (' + _modelState.remoteHost + ')'
+          : '';
+      }
       if (s.model.capabilities) _modelState.capabilities = s.model.capabilities;
 
       if (prev !== 'ready' && _modelState.status === 'ready') {
@@ -483,6 +492,8 @@ const _modelState = {
   models: [],
   capabilities: null,  // null until first poll — prevents false audio warnings
   external: false,     // llama-server was started outside ScreenMind
+  remote: false,       // GEMMA_MODE=remote: requests go to a remote endpoint
+  remoteHost: '',
 };
 
 const _EXTERNAL_SWITCH_HINT = 'llama-server is running outside ScreenMind — stop it to switch models here';
@@ -568,6 +579,21 @@ async function _renderModelHubCards() {
         <div class="mh-card-caps">
           <span class="mh-card-cap" style="opacity:0.5">\u2753 Audio unknown</span>
           <span class="mh-card-cap" style="opacity:0.5">\u2753 Vision unknown</span>
+        </div>
+      </div>`;
+  }
+
+  // Remote endpoint card (GEMMA_MODE=remote) — local models are not used
+  if (_modelState.remote) {
+    externalCard = `
+      <div class="mh-card" style="border:1px solid rgba(251,191,36,0.4);background:rgba(251,191,36,0.06);animation-delay:0s">
+        <div class="mh-card-top">
+          <div class="mh-card-info">
+            <div class="mh-card-name">⚠️ ${escapeHtml(_modelState.activeModel || 'Remote model')}
+              <span class="mh-badge" style="background:rgba(251,191,36,0.2);color:#fbbf24">Remote</span>
+            </div>
+            <div class="mh-card-meta" style="color:#fbbf24">Remote model at ${escapeHtml(_modelState.remoteHost)}: screenshots, OCR text and audio leave this device. Set GEMMA_MODE=local and restart to use the local models below.</div>
+          </div>
         </div>
       </div>`;
   }
@@ -691,6 +717,9 @@ function _updateModelHubFooter() {
     if (st.externalModel) {
       dot.className = 'mh-footer-dot mh-dot-starting';
       text.innerHTML = 'Running \u00b7 ' + escapeHtml(st.externalModel) + ' (external)';
+    } else if (st.remote) {
+      dot.className = 'mh-footer-dot mh-dot-ready';
+      text.innerHTML = 'Running \u00b7 ' + escapeHtml(st.activeModel || 'remote') + ' (remote: ' + escapeHtml(st.remoteHost) + ')';
     } else {
       const info = st.models.find(m => m.key === st.activeModel);
       const name = info ? info.name : (st.activeModel || 'Unknown');
@@ -699,10 +728,11 @@ function _updateModelHubFooter() {
     }
   } else if (st.status === 'starting') {
     dot.className = 'mh-footer-dot mh-dot-starting';
-    text.innerHTML = st.external ? 'External server loading a model...' : 'Starting server...';
+    text.innerHTML = st.remote ? 'Checking remote endpoint...' : (st.external ? 'External server loading a model...' : 'Starting server...');
   } else if (st.status === 'error') {
     dot.className = 'mh-footer-dot mh-dot-error';
-    text.innerHTML = 'Server stopped \u00b7 <a onclick="retryModelStart()">Retry</a>';
+    text.innerHTML = (st.remote ? escapeHtml(st.message || 'Remote endpoint unreachable') : 'Server stopped')
+      + ' \u00b7 <a onclick="retryModelStart()">Retry</a>';
   } else if (st.status === 'downloading') {
     dot.className = 'mh-footer-dot mh-dot-download';
     text.innerHTML = 'Downloading...';

@@ -60,6 +60,8 @@ async function renderChat(el) {
       _modelState.modelDownloaded = status.model.model_downloaded;
       _modelState.download = status.model.download;
       _modelState.message = status.model.message || '';
+      _modelState.remote = !!status.model.remote;
+      _modelState.remoteHost = status.model.remote_host || '';
     }
   } catch {}
 
