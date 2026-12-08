@@ -33,7 +33,11 @@ class InferenceCancelled(Exception):
 
 class RemoteModelError(RuntimeError):
     """The remote endpoint returned an error or an unusable reply."""
-    pass
+
+    def __init__(self, message: str, status_code: Optional[int] = None, detail: str = ""):
+        super().__init__(message)
+        self.status_code = status_code
+        self.detail = detail
 
 
 # Remote retry policy: transient statuses only, bounded (the analysis worker
@@ -82,6 +86,11 @@ def has_slot_endpoint() -> bool:
     return not is_remote_mode()
 
 
+def images_allowed() -> bool:
+    """False when the remote model is configured without vision (REMOTE_VISION=false)."""
+    return not is_remote_mode() or bool(settings.remote_vision)
+
+
 def is_inference_active() -> bool:
     """Check if an inference request is currently in-flight."""
     with _client_lock:
@@ -104,34 +113,140 @@ def _backoff_wait(seconds: float) -> bool:
     return _cancel_event.wait(seconds)
 
 
-def _retry_delay(response: httpx.Response, attempt: int) -> float:
-    """Honour Retry-After (seconds) when present, else exponential backoff with jitter."""
+def _scrub(text: str) -> str:
+    """Remove the key from text that came back from the remote (some echo headers)."""
+    key = settings.remote_key
+    if key and isinstance(text, str):
+        text = text.replace(key, "***")
+    return text
+
+
+def _retry_after(response: httpx.Response) -> Optional[float]:
+    """Seconds asked for by Retry-After (delta-seconds or HTTP-date), or None."""
     header = response.headers.get("retry-after")
-    if header:
-        try:
-            return min(max(float(header), 0.0), REMOTE_MAX_BACKOFF)
-        except ValueError:
-            pass  # HTTP-date form — fall back to backoff
+    if not header:
+        return None
+    try:
+        return max(float(header), 0.0)
+    except ValueError:
+        pass
+    try:
+        from datetime import datetime, timezone
+        from email.utils import parsedate_to_datetime
+        when = parsedate_to_datetime(header)
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        return max((when - datetime.now(timezone.utc)).total_seconds(), 0.0)
+    except (TypeError, ValueError, IndexError):
+        return None
+
+
+def _retry_delay(response: httpx.Response, attempt: int) -> float:
+    """Honour Retry-After when present, else exponential backoff with jitter."""
+    asked = _retry_after(response)
+    if asked is not None:
+        return min(asked, REMOTE_MAX_BACKOFF)
     import random
     return min(2.0 ** attempt + random.uniform(0, 1), REMOTE_MAX_BACKOFF)
 
 
-def _remote_error(response: httpx.Response) -> RemoteModelError:
-    """A clear error from an HTTP failure. Never includes the key (it's a header)."""
+def _error_detail(response: httpx.Response) -> str:
+    """The error text from an OpenAI-, Google- or gateway-shaped error body."""
     detail = ""
     try:
         body = response.json()
-        err = body.get("error") if isinstance(body, dict) else None
+    except Exception:
+        body = None
+    if isinstance(body, list) and body and isinstance(body[0], dict):
+        body = body[0]  # Google's array form
+    if isinstance(body, dict):
+        err = body.get("error")
         if isinstance(err, dict):
             detail = str(err.get("message") or err.get("status") or "")
-        elif isinstance(body, list) and body and isinstance(body[0], dict):
-            detail = str((body[0].get("error") or {}).get("message", ""))
-    except Exception:
-        detail = (response.text or "")[:200]
+        elif isinstance(err, str):
+            detail = err
+        if not detail:
+            for k in ("message", "detail"):
+                if isinstance(body.get(k), str) and body[k]:
+                    detail = body[k]
+                    break
+    if not detail:
+        try:
+            text = response.text
+        except Exception:
+            text = ""
+        detail = text[:200] if isinstance(text, str) else ""
+    return _scrub(detail.strip()[:300])
+
+
+def _is_key_error(status: int, detail: str) -> bool:
+    """401/403, or Google's 400 'Please pass a valid API key'."""
+    if status in (401, 403):
+        return True
+    low = (detail or "").lower()
+    return status == 400 and ("api key" in low or "api_key" in low)
+
+
+def _failure_state(status: int, detail: str) -> Optional[str]:
+    """Endpoint-level failure state for model_manager, or None when the
+    error is specific to one request (e.g. a 400 for one bad payload)."""
+    if _is_key_error(status, detail):
+        return "auth_error"
+    if status == 404:
+        return "not_found"
+    low = (detail or "").lower()
+    if status == 400 and "model" in low and ("not found" in low or "does not exist" in low):
+        return "not_found"
+    if status == 429:
+        return "rate_limited"
+    if status == 408 or status >= 500:
+        return "unreachable"
+    return None
+
+
+def _note_remote(state: Optional[str], reason: str = "") -> None:
+    """Report a chat outcome to model_manager (None = success). Never raises.
+    reason is shown in the dashboard as text, never as HTML."""
+    try:
+        from screenmind.engine import model_manager
+        model_manager.note_remote_result(state, reason)
+    except Exception as e:  # status reporting must never break a request
+        logger.debug(f"Could not record remote result: {e}")
+
+
+def _remote_error(response: httpx.Response, suffix: str = "") -> RemoteModelError:
+    """A clear error from an HTTP failure. Never includes the key."""
+    detail = _error_detail(response)
     return RemoteModelError(
         f"Remote model at {settings.remote_host} returned HTTP {response.status_code}"
-        + (f": {detail}" if detail else "")
+        + (f": {detail}" if detail else "") + suffix,
+        status_code=response.status_code,
+        detail=detail,
     )
+
+
+def _check_can_send() -> None:
+    """Refuse before any data leaves the machine when it can't succeed."""
+    if settings.remote_key is None and settings.remote_is_gemini:
+        raise RemoteModelError(
+            "No API key set (GOOGLE_API_KEY or REMOTE_API_KEY); "
+            f"not sending data to {settings.remote_host}"
+        )
+    from screenmind.engine import model_manager
+    if model_manager.remote_auth_failed():
+        raise RemoteModelError(
+            f"Remote endpoint {settings.remote_host} rejected the API key "
+            "(REMOTE_API_KEY / GOOGLE_API_KEY); not sending data until it accepts it"
+        )
+
+
+def _has_image_part(messages: list) -> bool:
+    for m in messages:
+        content = m.get("content") if isinstance(m, dict) else None
+        if isinstance(content, list) and any(
+                isinstance(p, dict) and p.get("type") == "image_url" for p in content):
+            return True
+    return False
 
 
 def _remote_payload(payload: dict, model: Optional[str]) -> dict:
@@ -157,9 +272,20 @@ def _remote_content(data: dict) -> str:
         content = choice["message"].get("content")
     except (KeyError, IndexError, TypeError, AttributeError) as e:
         raise RemoteModelError(f"Remote model returned an unexpected reply: {e}") from e
-    if content is None:
-        reason = choice.get("finish_reason") or "unknown"
-        raise RemoteModelError(f"Remote model returned no text (finish_reason: {reason})")
+    if isinstance(content, list):
+        # Content-parts form: keep the text parts
+        content = "".join(
+            str(p.get("text") or "") for p in content
+            if isinstance(p, dict) and p.get("type", "text") == "text"
+        )
+    reason = choice.get("finish_reason") if isinstance(choice, dict) else None
+    if content is None or (not str(content).strip() and reason == "length"):
+        if reason == "length":
+            raise RemoteModelError(
+                "Remote model used all its tokens before answering (finish_reason: length); "
+                "lower REMOTE_REASONING_EFFORT"
+            )
+        raise RemoteModelError(f"Remote model returned no text (finish_reason: {reason or 'unknown'})")
     return content
 
 
@@ -247,6 +373,12 @@ def _chat_remote(payload: dict, timeout: float) -> str:
     cancel_current_inference() aborts an in-flight request or a backoff wait.
     """
     global _active_client
+    if _has_image_part(payload["messages"]) and not settings.remote_vision:
+        raise RemoteModelError(
+            f"Remote model '{payload.get('model') or settings.remote_model}' does not accept "
+            "images (REMOTE_VISION=false); the screenshot was not sent"
+        )
+    _check_can_send()
     url = f"{settings.remote_chat_base}/chat/completions"
     headers = _remote_headers()
 
@@ -274,10 +406,24 @@ def _chat_remote(payload: dict, timeout: float) -> str:
                 data = response.json()
             except ValueError as e:
                 raise RemoteModelError("Remote model returned a non-JSON reply") from e
-            return _remote_content(data)
+            content = _remote_content(data)
+            _note_remote(None)
+            return content
 
-        if response.status_code not in REMOTE_RETRY_STATUSES or attempt == REMOTE_MAX_ATTEMPTS:
-            raise _remote_error(response)
+        status = response.status_code
+        if status not in REMOTE_RETRY_STATUSES or attempt == REMOTE_MAX_ATTEMPTS:
+            err = _remote_error(response)
+            state = _failure_state(status, err.detail)
+            if state:  # a per-request 400 says nothing about the endpoint
+                _note_remote(state, str(err))
+            raise err
+
+        asked = _retry_after(response)
+        if asked is not None and asked > REMOTE_MAX_BACKOFF:
+            # Retrying early is certain to fail and burns quota
+            err = _remote_error(response, suffix=f" (retry after {asked:.0f} s)")
+            _note_remote(_failure_state(status, err.detail) or "rate_limited", str(err))
+            raise err
 
         delay = _retry_delay(response, attempt)
         logger.warning(
@@ -394,23 +540,66 @@ def generate(
     return chat(messages, temperature=temperature, max_tokens=max_tokens, timeout=timeout)
 
 
-def remote_probe() -> str:
+def _listed_model_ids(r: httpx.Response) -> Optional[set]:
+    """Model ids from a /models body (OpenAI or Google shape), or None."""
+    try:
+        body = r.json()
+    except Exception:
+        return None
+    items = body.get("data") if isinstance(body, dict) else None
+    if items is None and isinstance(body, dict):
+        items = body.get("models")
+    if not isinstance(items, list):
+        return None
+    ids = set()
+    for m in items:
+        if isinstance(m, dict):
+            for k in ("id", "name"):
+                v = m.get(k)
+                if isinstance(v, str) and v:
+                    ids.add(v)
+                    ids.add(v.split("/", 1)[1] if v.startswith("models/") else v)
+    return ids or None
+
+
+def remote_probe_detail() -> tuple:
     """Cheap remote check: GET <base>/models with the key.
 
-    Returns "ok", "auth_error" (401/403) or "unreachable". Only the status
-    code is checked — the body shape differs between providers.
+    Returns (state, reason). state is "ok", "no_key", "auth_error" or
+    "unreachable"; reason is a short, key-free explanation for logs and the
+    dashboard (for "ok" it may hold a warning, e.g. the model isn't listed).
     """
+    host = settings.remote_host
+    if settings.remote_key is None and settings.remote_is_gemini:
+        return "no_key", "no API key set (GOOGLE_API_KEY or REMOTE_API_KEY)"
+    url = f"{settings.remote_chat_base}/models"
     try:
-        r = httpx.get(f"{settings.remote_chat_base}/models",
-                      headers=_remote_headers(), timeout=HEALTH_TIMEOUT)
+        r = httpx.get(url, headers=_remote_headers(), timeout=HEALTH_TIMEOUT)
     except Exception as e:
-        logger.debug(f"Remote probe failed: {type(e).__name__}")
-        return "unreachable"
-    if r.status_code == 200:
-        return "ok"
-    if r.status_code in (401, 403):
-        return "auth_error"
-    return "unreachable"
+        return "unreachable", _scrub(f"{type(e).__name__}: {str(e)[:150]}")
+    status = r.status_code
+    if status >= 500:
+        return "unreachable", f"HTTP {status} from {host}/models"
+    detail = _error_detail(r) if status >= 400 else ""
+    # Google answers a bad key on GET /models with 400 INVALID_ARGUMENT
+    if _is_key_error(status, detail) or (status == 400 and settings.remote_is_gemini):
+        return "auth_error", f"HTTP {status} from {host}/models" + (f": {detail}" if detail else "")
+    if status == 200:
+        ids = _listed_model_ids(r)
+        model = settings.remote_model
+        if ids is not None and model not in ids and f"models/{model}" not in ids:
+            # Only a hint: gateways often hide aliases from /models. A real
+            # "model not found" from chat/completions sets not_found.
+            return "ok", f"model '{model}' is not listed by {host}/models"
+        return "ok", ""
+    # Any other answer (404/405 for a gateway with no GET /models, 400 …):
+    # the endpoint is up; chat requests report their own errors.
+    return "ok", f"HTTP {status} from {host}/models (treated as reachable)"
+
+
+def remote_probe() -> str:
+    """The state part of remote_probe_detail()."""
+    return remote_probe_detail()[0]
 
 
 def is_available() -> bool:

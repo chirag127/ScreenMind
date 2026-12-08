@@ -138,7 +138,10 @@ async def restart_model_server():
     """
     if model_manager.is_remote():
         state = await asyncio.to_thread(model_manager.refresh_remote_status)
-        return JSONResponse({"status": state}, status_code=202)
+        if state == "ok":
+            return JSONResponse({"status": state}, status_code=200)
+        return JSONResponse({"status": state, "error": model_manager.remote_message()},
+                            status_code=503)
     if await _external_in_use():
         return JSONResponse({"error": _EXTERNAL_ERROR}, status_code=409)
     threading.Thread(

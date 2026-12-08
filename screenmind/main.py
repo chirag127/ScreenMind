@@ -107,6 +107,9 @@ def _start_model_backend() -> tuple:
     from screenmind.config import is_remote_mode
     from screenmind.engine import model_manager
     if is_remote_mode(settings):
+        if settings.remote_key is None:
+            logger.warning("Remote mode: no API key set (REMOTE_API_KEY, or GOOGLE_API_KEY for "
+                           "Google's Gemini API); requests go out without Authorization.")
         state = model_manager.refresh_remote_status()
         model_manager.start_external_watcher()
         if state != "ok":
@@ -244,6 +247,7 @@ async def main():
     # ── Workers ──────────────────────────────────────────────────────
     capture_worker = CaptureWorker(queue=processing_queue, database=db)
     analysis_worker = AnalysisWorker(queue=processing_queue, database=db)
+    analysis_worker.capture_worker = capture_worker  # remote backfill checks incognito
 
     # ── Restore persisted capture state ──────────────────────────────
     if not settings.capture_paused:

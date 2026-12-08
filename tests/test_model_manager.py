@@ -726,7 +726,7 @@ class TestRemoteMode:
         assert model_manager.is_remote() is False
 
     def test_sync_probes_remote_not_llama(self, remote_state):
-        with patch("screenmind.engine.llm_client.remote_probe", return_value="ok") as probe, \
+        with patch("screenmind.engine.llm_client.remote_probe_detail", return_value=("ok", "")) as probe, \
              patch("httpx.get", side_effect=AssertionError("llama probe")):
             assert model_manager.sync_external_server() is False
         probe.assert_called_once()

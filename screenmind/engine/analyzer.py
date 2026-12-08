@@ -25,10 +25,17 @@ from PIL import Image
 
 from screenmind.config import settings
 from screenmind.engine import llm_client
+from screenmind.engine.llm_client import InferenceCancelled, RemoteModelError
 from screenmind.engine.browsers import BROWSER_NAMES, is_browser
 from screenmind.storage.models import ActivityRecord
 
 logger = logging.getLogger("screenmind.engine.analyzer")
+
+# Appended to the prompt when no screenshot is sent (REMOTE_VISION=false)
+_TEXT_ONLY_NOTE = (
+    "\n\nNo screenshot is attached. Base the analysis only on the window "
+    "title, app and extracted text above."
+)
 
 
 # ── The Prompt ───────────────────────────────────────────────────────────────
@@ -326,6 +333,20 @@ class GemmaAnalyzer:
                 raise ConnectionError(f"Cannot reach {self._backend_label()}")
 
     @staticmethod
+    def _vision_call(prompt: str, image_bytes: bytes, temperature: float, max_tokens: int) -> str:
+        """Image + prompt, or the prompt alone when the remote model has no
+        vision (REMOTE_VISION=false) so the screenshot stays on this machine."""
+        if llm_client.images_allowed():
+            return llm_client.chat_with_images(
+                prompt=prompt, images=[image_bytes],
+                temperature=temperature, max_tokens=max_tokens,
+            )
+        return llm_client.chat(
+            [{"role": "user", "content": prompt + _TEXT_ONLY_NOTE}],
+            temperature=temperature, max_tokens=max_tokens,
+        )
+
+    @staticmethod
     def _backend_label() -> str:
         from screenmind.config import is_remote_mode
         if is_remote_mode(settings):
@@ -374,12 +395,7 @@ class GemmaAnalyzer:
         start_time = time.time()
 
         try:
-            raw_response = llm_client.chat_with_images(
-                prompt=prompt,
-                images=[image_bytes],
-                temperature=0.0,
-                max_tokens=1800,
-            )
+            raw_response = self._vision_call(prompt, image_bytes, temperature=0.0, max_tokens=1800)
 
             elapsed = time.time() - start_time
             logger.info(f"Inference completed in {elapsed:.1f}s")
@@ -388,6 +404,8 @@ class GemmaAnalyzer:
             record, regions = self._parse_merged_response(raw_response, app_name_hint, window_title)
             return record, regions
 
+        except (RemoteModelError, InferenceCancelled):
+            raise  # the worker stores status='failed' (retried by backfill) or re-queues
         except Exception as e:
             elapsed = time.time() - start_time
             logger.error(f"Error after {elapsed:.1f}s: {e}")
@@ -448,12 +466,7 @@ class GemmaAnalyzer:
         start_time = time.time()
         try:
             # chat_with_images() — no prefill = natural thinking enabled
-            raw_response = llm_client.chat_with_images(
-                prompt=prompt,
-                images=[image_bytes],
-                temperature=0.0,
-                max_tokens=1024,
-            )
+            raw_response = self._vision_call(prompt, image_bytes, temperature=0.0, max_tokens=1024)
 
             elapsed = time.time() - start_time
             logger.info(f"Balanced analysis done in {elapsed:.1f}s")
@@ -462,6 +475,8 @@ class GemmaAnalyzer:
             record = self._parse_response(raw_response, app_name_hint, window_title)
             return record, []
 
+        except (RemoteModelError, InferenceCancelled):
+            raise
         except Exception as e:
             elapsed = time.time() - start_time
             logger.error(f"Balanced analysis error after {elapsed:.1f}s: {e}")
@@ -503,14 +518,20 @@ class GemmaAnalyzer:
             hints.append(f"Extracted text (accurate):\n{filtered_ocr}")
         context_str = f"\n\nContext: {chr(10).join(hints)}" if hints else ""
 
-        image_bytes = self._image_to_bytes(image)
-        img_b64 = base64.b64encode(image_bytes).decode()
-        messages = [
-            {"role": "user", "content": [
+        if llm_client.images_allowed():
+            image_bytes = self._image_to_bytes(image)
+            img_b64 = base64.b64encode(image_bytes).decode()
+            user_content = [
                 {"type": "text", "text": SPLIT_ANALYSIS_PROMPT + context_str},
                 {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}},
-            ]},
+            ]
+        else:
+            # REMOTE_VISION=false: OCR text only, the screenshot never leaves
+            user_content = SPLIT_ANALYSIS_PROMPT + context_str + _TEXT_ONLY_NOTE
+        messages = [
+            {"role": "user", "content": user_content},
         ]
+        # GEMMA_MODE=remote strips this prefill in llm_client._remote_payload.
         # The empty-think prefill switches off Gemma's thinking on llama-server.
         # Remote servers (LLM_MODEL set, e.g. Gemini) reject a trailing
         # assistant message with HTTP 400, so send the user turn only.
@@ -539,6 +560,8 @@ class GemmaAnalyzer:
                     logger.warning("All parse methods failed, retrying inference...")
                     continue
 
+            except (RemoteModelError, InferenceCancelled):
+                raise  # already retried in llm_client; don't resend the screenshot
             except Exception as e:
                 elapsed = time.time() - start_time
                 if attempt == 0:

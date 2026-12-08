@@ -341,7 +341,7 @@ def remote_mode(monkeypatch):
     from screenmind.config import settings
     from screenmind.engine import model_manager
     monkeypatch.setattr(settings, "gemma_mode", "remote")
-    monkeypatch.setattr(settings, "remote_base_url", "https://user:pw@remote-gateway.invalid/v1")
+    monkeypatch.setattr(settings, "remote_base_url", "https://remote-gateway.invalid/v1")
     monkeypatch.setattr(settings, "remote_api_key", "sk-secret-remote")
     monkeypatch.setattr(settings, "google_api_key", "AIza-secret-google")
     monkeypatch.setattr(settings, "remote_model", "gemini-4-neon")
@@ -353,7 +353,7 @@ def remote_mode(monkeypatch):
 async def test_remote_key_never_exposed(client, remote_mode):
     for path in ("/api/settings", "/api/status", "/api/models"):
         body = (await client.get(path)).text
-        for secret in ("sk-secret-remote", "AIza-secret-google", "user:pw"):
+        for secret in ("sk-secret-remote", "AIza-secret-google"):
             assert secret not in body, f"{secret} leaked by {path}"
     s = (await client.get("/api/settings")).json()
     assert s["remote_enabled"] is True
@@ -404,7 +404,7 @@ async def test_restart_in_remote_mode_reprobes(client, remote_mode):
     with patch.object(model_manager, "refresh_remote_status", return_value="ok") as probe, \
          patch.object(model_manager, "restart_server") as restart:
         resp = await client.post("/api/models/restart")
-    assert resp.status_code == 202
+    assert resp.status_code == 200
     assert resp.json()["status"] == "ok"
     probe.assert_called_once()
     restart.assert_not_called()

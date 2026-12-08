@@ -218,9 +218,15 @@ class TestRemoteSettings:
         with pytest.raises(ValidationError):
             Settings(_env_file=None, data_dir="/tmp/test", remote_reasoning_effort="turbo")
 
-    def test_host_never_includes_credentials(self, clean_env):
-        s = Settings(_env_file=None, data_dir="/tmp/test", gemma_mode="remote",
+    def test_credentials_in_base_url_rejected(self, clean_env):
+        """httpx would swap the Bearer key for Basic auth and log the URL."""
+        with pytest.raises(ValidationError, match="user:password"):
+            Settings(_env_file=None, data_dir="/tmp/test", gemma_mode="remote",
                      remote_base_url="https://user:pass@gw.example:8443/v1")
+
+    def test_host_includes_port(self, clean_env):
+        s = Settings(_env_file=None, data_dir="/tmp/test", gemma_mode="remote",
+                     remote_base_url="https://gw.example:8443/v1")
         assert s.remote_host == "gw.example:8443"
 
     def test_routing_and_key_cannot_be_set_from_settings_json(self, tmp_path, clean_env):

@@ -319,8 +319,8 @@ REMOTE_MODEL=gemini-4-neon
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `GEMMA_MODE` | `local` | `remote` (or legacy `api`) turns on the remote endpoint |
-| `REMOTE_BASE_URL` | Gemini API | OpenAI-compatible base URL; ScreenMind appends `/chat/completions` and `/models` |
-| `REMOTE_API_KEY` | *(none)* | Bearer key; falls back to `GOOGLE_API_KEY` |
+| `REMOTE_BASE_URL` | Gemini API | OpenAI-compatible base URL; ScreenMind appends `/chat/completions` and `/models`. Must be `https://`, except for loopback hosts (`127.0.0.1`, `::1`, `localhost`); no `user:password@` |
+| `REMOTE_API_KEY` | *(none)* | Bearer key; falls back to `GOOGLE_API_KEY` only for Google's Gemini API host |
 | `REMOTE_MODEL` | `gemini-4-neon` | Model name sent with each request |
 | `REMOTE_REASONING_EFFORT` | *(unset)* | `minimal` / `low` / `medium` / `high` / `xhigh`, sent as `reasoning_effort` |
 | `REMOTE_AUDIO_MODEL` | *(REMOTE_MODEL)* | Model used for voice memos and meeting transcription |

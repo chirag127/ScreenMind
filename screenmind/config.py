@@ -99,6 +99,20 @@ _ALLOWED_OVERRIDES = {
 
 # Google's OpenAI-compatible Gemini endpoint (default for remote mode)
 GEMINI_OPENAI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+GEMINI_API_HOST = "generativelanguage.googleapis.com"
+
+
+def is_loopback_host(host: Optional[str]) -> bool:
+    """True for localhost and loopback IPs (127.0.0.0/8, ::1)."""
+    if not host:
+        return False
+    if host.lower() == "localhost":
+        return True
+    import ipaddress
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def is_remote_mode(s=None) -> bool:
@@ -291,6 +305,30 @@ class Settings(BaseSettings):
             return None
         return v.strip() if isinstance(v, str) else v
 
+    @field_validator("remote_base_url")
+    @classmethod
+    def _check_remote_base_url(cls, v):
+        """Fail at startup, naming the variable, instead of at the first request."""
+        if v is None:
+            return v
+        from urllib.parse import urlsplit
+        parts = urlsplit(v)
+        if parts.username is not None or parts.password is not None:
+            # Don't echo the value: it holds a credential
+            raise ValueError("REMOTE_BASE_URL must not contain user:password@ - "
+                             "put the key in REMOTE_API_KEY instead")
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError("REMOTE_BASE_URL must be an http(s) URL like "
+                             f"https://host/v1 or http://127.0.0.1:8787/v1, got {v!r}")
+        try:
+            parts.port
+        except ValueError:
+            raise ValueError(f"REMOTE_BASE_URL has an invalid port: {v!r}") from None
+        if parts.scheme == "http" and not is_loopback_host(parts.hostname):
+            raise ValueError("REMOTE_BASE_URL must use https:// for non-loopback hosts "
+                             f"(screenshots and the key would travel in cleartext), got {v!r}")
+        return v
+
     # ── Developer Context ────────────────────────────────────────────────
     workspace_dirs: str = Field(
         default="~/Projects,~/Desktop",
@@ -480,9 +518,29 @@ class Settings(BaseSettings):
         return (self.remote_base_url or GEMINI_OPENAI_BASE_URL).rstrip("/")
 
     @property
+    def remote_is_gemini(self) -> bool:
+        """True when the remote endpoint is Google's Gemini API host."""
+        from urllib.parse import urlsplit
+        return urlsplit(self.remote_chat_base).hostname == GEMINI_API_HOST
+
+    @property
     def remote_key(self) -> Optional[str]:
-        """Bearer key for the remote endpoint: REMOTE_API_KEY, else GOOGLE_API_KEY."""
-        return self.remote_api_key or self.google_api_key or None
+        """Bearer key for the remote endpoint: REMOTE_API_KEY, else GOOGLE_API_KEY.
+
+        GOOGLE_API_KEY is only used for Google's own host, so a Google
+        credential never reaches a third-party gateway.
+        """
+        if self.remote_api_key:
+            return self.remote_api_key
+        if self.google_api_key and self.remote_is_gemini:
+            return self.google_api_key
+        return None
+
+    @property
+    def remote_is_loopback(self) -> bool:
+        """True when the remote endpoint is on this machine (127.0.0.1, ::1, localhost)."""
+        from urllib.parse import urlsplit
+        return is_loopback_host(urlsplit(self.remote_chat_base).hostname)
 
     @property
     def remote_host(self) -> str:
@@ -490,7 +548,11 @@ class Settings(BaseSettings):
         from urllib.parse import urlsplit
         parts = urlsplit(self.remote_chat_base)
         host = parts.hostname or ""
-        return f"{host}:{parts.port}" if parts.port else host
+        try:
+            port = parts.port
+        except ValueError:
+            port = None
+        return f"{host}:{port}" if port else host
 
     @property
     def num_gpu_layers(self) -> int:

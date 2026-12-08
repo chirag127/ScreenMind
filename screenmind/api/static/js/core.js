@@ -73,6 +73,7 @@ async function _checkAuth() {
       _dashboardLocked = true;
       document.getElementById('welcome-screen').style.display = 'flex';
       document.getElementById('app').style.display = 'none';
+      _syncWelcomePrivacy();
       setTimeout(function() { document.getElementById('setup-pin').focus(); }, 100);
       return;
     }
@@ -82,6 +83,18 @@ async function _checkAuth() {
       document.getElementById('app').style.display = 'none';
       // Delay focus to ensure element is visible and painted
       setTimeout(function() { document.getElementById('pin-input').focus(); }, 100);
+    }
+  } catch(e) {}
+}
+
+// First-run text must not promise "100% local" while remote mode is on
+async function _syncWelcomePrivacy() {
+  try {
+    var s = await (await fetch('/api/status')).json();
+    var el = document.getElementById('welcome-privacy');
+    if (el && s.model && s.model.remote) {
+      el.textContent = 'Your AI-powered screen activity journal. Remote model mode is on: '
+        + 'screenshots, OCR text and audio leave this device (' + (s.model.remote_host || 'remote') + ').';
     }
   } catch(e) {}
 }
@@ -497,6 +510,7 @@ const _modelState = {
 };
 
 const _EXTERNAL_SWITCH_HINT = 'llama-server is running outside ScreenMind — stop it to switch models here';
+const _REMOTE_MODEL_HINT = 'Remote model mode (GEMMA_MODE=remote) — set GEMMA_MODE=local and restart to use local models';
 
 // POST to a model lifecycle endpoint; throws with the server's error message
 async function _modelPost(url, body) {
@@ -619,6 +633,8 @@ async function _renderModelHubCards() {
         vAction = '<button class="mh-action-btn" disabled>Busy</button>';
       } else if (isThisActive) {
         vAction = '';  // No action for active variant
+      } else if (_modelState.remote) {
+        vAction = `<button class="mh-action-btn" disabled title="${_REMOTE_MODEL_HINT}">${isThisDownloaded ? 'Switch' : 'Download'}</button>`;
       } else if (isThisDownloaded && _modelState.external) {
         vAction = `<button class="mh-action-btn" disabled title="${_EXTERNAL_SWITCH_HINT}">Switch</button>`;
       } else if (isThisDownloaded) {
@@ -833,7 +849,7 @@ function _confirmAudioLoss(key) {
 
 
 window.retryModelStart = async function() {
-  showToast('Retrying server start...', 'info');
+  showToast(_modelState.remote ? 'Checking remote endpoint...' : 'Retrying server start...', 'info');
   try { await _modelPost('/api/models/restart'); } catch (e) { showToast('Retry failed: ' + e.message, 'warning'); }
   pollStatus();
 };

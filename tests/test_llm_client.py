@@ -308,7 +308,7 @@ class TestRemoteOpenAICompatibleServer:
 import screenmind.engine.llm_client as llm_mod
 from screenmind.config import settings as _settings
 
-_GW = "http://remote-gateway.invalid:8787/v1"  # never a real host
+_GW = "https://remote-gateway.invalid:8787/v1"  # never a real host
 _PREFILL = {"role": "assistant", "content": "<think>\n</think>\n"}
 
 
@@ -332,6 +332,10 @@ def remote(monkeypatch):
     monkeypatch.setattr(_settings, "remote_reasoning_effort", None)
     monkeypatch.setattr(_settings, "remote_audio_model", None)
     monkeypatch.setattr(_settings, "remote_audio", True)
+    from screenmind.engine import model_manager
+    monkeypatch.setattr(model_manager, "_remote_status", "unknown")
+    monkeypatch.setattr(model_manager, "_remote_reason", "")
+    monkeypatch.setattr(model_manager, "_remote_noted_at", 0.0)
     waits = []
     monkeypatch.setattr(llm_mod, "_backoff_wait", lambda s: waits.append(s) or False)
     return waits

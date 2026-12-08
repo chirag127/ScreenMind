@@ -30,7 +30,8 @@ from screenmind.config import settings
 from screenmind.engine.analyzer import GemmaAnalyzer
 from screenmind.engine.dev_context import DevContextDetector
 from screenmind.engine.embedder import Embedder
-from screenmind.engine.llm_client import InferenceCancelled
+from screenmind.config import is_remote_mode
+from screenmind.engine.llm_client import InferenceCancelled, RemoteModelError
 from screenmind.engine.ocr import OCRExtractor
 from screenmind.storage.database import Database
 from screenmind.storage.models import ScreenshotEntry, ActivityRecord
@@ -105,6 +106,11 @@ class AnalysisWorker:
         self._processed = 0
         self._errors = 0
         self._is_backfill = False  # Set by _backfill_skipped for method labeling
+        # Remote mode: backfill only rows captured after this process started
+        # (earlier ones were captured under the local-only promise), and never
+        # while incognito. capture_worker is injected by main.
+        self._started_at = datetime.now()
+        self.capture_worker = None
 
         # Lazy-init embedder (large model download on first use)
         self._embedder_available = True
@@ -427,8 +433,10 @@ class AnalysisWorker:
                                     active_urls=found_urls,
                                 ),
                             )
-                        except InferenceCancelled:
-                            raise  # Don't retry — bubble up for re-queue
+                        except (InferenceCancelled, RemoteModelError):
+                            # Cancel: re-queue. Remote error: llm_client already
+                            # retried; the row is stored as failed for backfill.
+                            raise
                         except Exception as e:
                             err_msg = str(e).lower()
                             is_oom = any(kw in err_msg for kw in OOM_KEYWORDS)
@@ -663,14 +671,26 @@ class AnalysisWorker:
         """Re-analyze one unanalyzed or skipped entry when idle.
         Catches: entries from crashes (analyzed=0) + stale skips.
         """
+        remote = is_remote_mode(settings)
+        if remote:
+            if self.capture_worker is not None and getattr(self.capture_worker, "incognito", False):
+                return  # incognito: no data leaves the machine
+            from screenmind.engine import model_manager
+            if not model_manager.is_server_running():
+                return  # endpoint down, key rejected or rate limited: don't spin
         try:
             conn = self._db._get_conn()
+            since_sql, params = "", ()
+            if remote:
+                since_sql = " AND timestamp >= ?"
+                params = (self._started_at.isoformat(),)
             row = conn.execute(
-                """SELECT id, screenshot_path, window_title, detected_app, ocr_text, ocr_boxes
+                f"""SELECT id, screenshot_path, window_title, detected_app, ocr_text, ocr_boxes
                    FROM activities
                    WHERE status IN ('pending', 'skipped', 'failed')
-                     AND DATE(timestamp) = DATE('now', 'localtime')
+                     AND DATE(timestamp) = DATE('now', 'localtime'){since_sql}
                    ORDER BY timestamp DESC LIMIT 1""",
+                params,
             ).fetchone()
 
             if not row:
