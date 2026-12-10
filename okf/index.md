@@ -14,6 +14,11 @@ Repository-local durable knowledge lives in this plain Markdown bundle.
 - Workspace-wide notes, including how this fork runs locally, live in
   `C:/ws/okf/tools-windows/screenmind.md`.
 
+## Notes
+
+- [commands.md](commands.md): install, test, lint and build commands with healthy output.
+- [architecture.md](architecture.md): map of the capture, analysis, storage and API layers.
+
 ## Local run (verified 2026-12-08)
 
 - Create the virtual environment outside the repo, for example
