@@ -27,8 +27,8 @@ python -m pip install -r requirements-test.txt -e .
 
 ## Test
 
-`python -m pytest -q`. Verified 2026-12-10 on Python 3.11.9:
-`833 passed, 6 skipped, 1 warning in 23.76s`.
+`python -m pytest -q`. Verified 2026-12-10 on Python 3.11.9 after the upstream
+0.3.0 sync: `986 passed, 6 skipped, 1 warning in 32.80s`.
 
 ## Lint
 
@@ -42,14 +42,15 @@ python -m pip install -r requirements-test.txt -e .
 ## Build
 
 `python -m build` makes the sdist and wheel. Publishing runs only on `v*` tags,
-and the tag must equal `__version__` in `screenmind/__init__.py` (0.2.6 on
-2026-12-10).[^publish]
+and the tag must equal `__version__` in `screenmind/__init__.py` (0.3.0 on
+2026-12-10). The publish job runs only in the upstream repo, because only it
+has a PyPI trusted publisher; fork tag pushes skip it.[^publish]
 
 ## Gotcha
 
-The old venv at `%LOCALAPPDATA%\venvs\screenmind` pointed at a removed Python
-3.12 install on 2026-12-10 and no longer starts. Recreate it with the current
-Python before use.
+A venv breaks when the Python it was made from is removed. On 2026-12-10 the
+venv at `%LOCALAPPDATA%\venvs\screenmind` was recreated with
+`python -m venv --clear` on Python 3.11 for this reason.
 
 [^ci]: `.github/workflows/ci.yml`
 [^publish]: `.github/workflows/publish.yml`

@@ -465,17 +465,18 @@ async def chat_with_memory(request: Request):
             # Poll llama-server /slots until the slot is free (or timeout)
             import httpx as _httpx
             _slot_free = False
-            for _wait_i in range(20):  # 20 × 0.5s = 10s max
-                await asyncio.sleep(0.5)
-                try:
-                    _sr = _httpx.get(f"{_llm._base_url()}/slots", timeout=2)
-                    if _sr.status_code == 200:
-                        _slots = _sr.json()
-                        if isinstance(_slots, list) and all(not s.get("is_processing") for s in _slots):
-                            _slot_free = True
-                            break
-                except Exception:
-                    pass
+            async with _httpx.AsyncClient(timeout=2) as _slots_client:
+                for _wait_i in range(20):  # 20 × 0.5s = 10s max
+                    await asyncio.sleep(0.5)
+                    try:
+                        _sr = await _slots_client.get(f"{_llm._base_url()}/slots")
+                        if _sr.status_code == 200:
+                            _slots = _sr.json()
+                            if isinstance(_slots, list) and all(not s.get("is_processing") for s in _slots):
+                                _slot_free = True
+                                break
+                    except Exception:
+                        pass
             if not _slot_free:
                 logger.info("GPU slot still busy after 10s — proceeding anyway")
 
@@ -583,4 +584,12 @@ async def chat_with_memory(request: Request):
         yield send_progress(f"✅ {elapsed}s")
         yield send_answer(answer, sources, mode, elapsed)
 
-    return StreamingResponse(generate(), media_type="text/event-stream")
+    async def generate_with_priority():
+        # Chat-first GPU priority for the whole answer (retrieval, retries,
+        # vision fallback): background analysis can't start a new request
+        # until it's done. Released even if the client disconnects mid-stream.
+        with _llm.user_priority():
+            async for chunk in generate():
+                yield chunk
+
+    return StreamingResponse(generate_with_priority(), media_type="text/event-stream")

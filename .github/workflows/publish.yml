@@ -16,6 +16,8 @@ on:
 jobs:
   build:
     name: Build distribution
+    # Only the upstream repo has a PyPI trusted publisher; forks skip publishing
+    if: github.repository == 'ayushh0110/ScreenMind'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

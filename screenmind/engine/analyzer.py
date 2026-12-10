@@ -333,17 +333,20 @@ class GemmaAnalyzer:
                 raise ConnectionError(f"Cannot reach {self._backend_label()}")
 
     @staticmethod
-    def _vision_call(prompt: str, image_bytes: bytes, temperature: float, max_tokens: int) -> str:
+    def _vision_call(prompt: str, image_bytes: bytes, temperature: float, max_tokens: int,
+                     cancellable: bool = False) -> str:
         """Image + prompt, or the prompt alone when the remote model has no
         vision (REMOTE_VISION=false) so the screenshot stays on this machine."""
         if llm_client.images_allowed():
             return llm_client.chat_with_images(
                 prompt=prompt, images=[image_bytes],
                 temperature=temperature, max_tokens=max_tokens,
+                cancellable=cancellable,
             )
         return llm_client.chat(
             [{"role": "user", "content": prompt + _TEXT_ONLY_NOTE}],
             temperature=temperature, max_tokens=max_tokens,
+            cancellable=cancellable,
         )
 
     @staticmethod
@@ -360,6 +363,7 @@ class GemmaAnalyzer:
         app_name_hint: Optional[str] = None,
         ocr_text: Optional[str] = None,
         active_urls: Optional[list] = None,
+        cancellable: bool = False,
     ):
         """
         Analyze a screenshot and detect layout in a single merged call.
@@ -394,12 +398,17 @@ class GemmaAnalyzer:
 
         start_time = time.time()
 
+        # Inference errors (server down, OOM, chat pre-emption) propagate: the
+        # worker retries or re-queues them and marks the capture failed so it
+        # is backfilled later; re-analysis reports them instead of overwriting
+        # the stored analysis. Only unparseable output becomes a fallback record.
+        raw_response = self._vision_call(prompt, image_bytes, temperature=0.0, max_tokens=1800,
+                                         cancellable=cancellable)
+
+        elapsed = time.time() - start_time
+        logger.info(f"Inference completed in {elapsed:.1f}s")
+
         try:
-            raw_response = self._vision_call(prompt, image_bytes, temperature=0.0, max_tokens=1800)
-
-            elapsed = time.time() - start_time
-            logger.info(f"Inference completed in {elapsed:.1f}s")
-
             # Parse the merged response (layout + analysis in one JSON)
             record, regions = self._parse_merged_response(raw_response, app_name_hint, window_title)
             return record, regions
@@ -407,8 +416,7 @@ class GemmaAnalyzer:
         except (RemoteModelError, InferenceCancelled):
             raise  # the worker stores status='failed' (retried by backfill) or re-queues
         except Exception as e:
-            elapsed = time.time() - start_time
-            logger.error(f"Error after {elapsed:.1f}s: {e}")
+            logger.error(f"Could not parse analysis: {e}")
             return ActivityRecord(
                 app_name=app_name_hint or "unknown",
                 activity_category="other",
@@ -430,6 +438,7 @@ class GemmaAnalyzer:
         app_name_hint: Optional[str] = None,
         ocr_text: Optional[str] = None,
         active_urls: Optional[list] = None,
+        cancellable: bool = False,
     ):
         """
         Balanced mode: analysis with thinking (no layout), ~40-50s.
@@ -464,13 +473,19 @@ class GemmaAnalyzer:
         image_bytes = self._image_to_bytes(image)
 
         start_time = time.time()
+
+        # Inference errors (server down, OOM, chat pre-emption) propagate: the
+        # worker retries or re-queues them and marks the capture failed so it
+        # is backfilled later; re-analysis reports them instead of overwriting
+        # the stored analysis. Only unparseable output becomes a fallback record.
+        # chat_with_images() — no prefill = natural thinking enabled
+        raw_response = self._vision_call(prompt, image_bytes, temperature=0.0, max_tokens=1024,
+                                         cancellable=cancellable)
+
+        elapsed = time.time() - start_time
+        logger.info(f"Balanced analysis done in {elapsed:.1f}s")
+
         try:
-            # chat_with_images() — no prefill = natural thinking enabled
-            raw_response = self._vision_call(prompt, image_bytes, temperature=0.0, max_tokens=1024)
-
-            elapsed = time.time() - start_time
-            logger.info(f"Balanced analysis done in {elapsed:.1f}s")
-
             # _parse_response() strips <think>...</think> tags before JSON parsing
             record = self._parse_response(raw_response, app_name_hint, window_title)
             return record, []
@@ -478,8 +493,7 @@ class GemmaAnalyzer:
         except (RemoteModelError, InferenceCancelled):
             raise
         except Exception as e:
-            elapsed = time.time() - start_time
-            logger.error(f"Balanced analysis error after {elapsed:.1f}s: {e}")
+            logger.error(f"Could not parse balanced analysis: {e}")
             return ActivityRecord(
                 app_name=app_name_hint or "unknown",
                 activity_category="other",
@@ -494,6 +508,7 @@ class GemmaAnalyzer:
         app_name_hint: Optional[str] = None,
         ocr_text: Optional[str] = None,
         active_urls: Optional[list] = None,
+        cancellable: bool = False,
     ):
         """
         Fast mode: analysis only (no thinking), ~12s. Layout done via OCR clustering.
@@ -538,36 +553,31 @@ class GemmaAnalyzer:
         if not settings.llm_model:
             messages.append({"role": "assistant", "content": "<think>\n</think>\n"})
 
-        # Flow: Gemma → parse → repair → regex → retry inference → fail
+        # Flow: Gemma → parse → repair → regex → ask once more → fallback record.
+        # Inference errors propagate straight away (see analyze_screenshot_balanced):
+        # the worker owns retries, so they aren't retried here as well.
         for attempt in range(2):
             start_time = time.time()
-            try:
-                raw = llm_client.chat(
-                    messages=messages,
-                    temperature=0.0 if attempt == 0 else 0.1,
-                    max_tokens=500,
-                )
-                elapsed = time.time() - start_time
-                logger.info(f"Fast analysis done in {elapsed:.1f}s")
+            raw = llm_client.chat(
+                messages=messages,
+                temperature=0.0 if attempt == 0 else 0.1,
+                max_tokens=500,
+                cancellable=cancellable,
+            )
+            elapsed = time.time() - start_time
+            logger.info(f"Fast analysis done in {elapsed:.1f}s")
 
+            try:
                 # Run through the full parse pipeline
                 record = self._safe_parse_json(raw)
                 if record:
                     return self._normalize(record, app_name_hint, window_title), []
-
-                # Pipeline exhausted — retry inference
-                if attempt == 0:
-                    logger.warning("All parse methods failed, retrying inference...")
-                    continue
-
-            except (RemoteModelError, InferenceCancelled):
-                raise  # already retried in llm_client; don't resend the screenshot
             except Exception as e:
-                elapsed = time.time() - start_time
-                if attempt == 0:
-                    logger.warning(f"Fast analysis error, retrying: {e}")
-                    continue
-                logger.error(f"Fast analysis failed after {elapsed:.1f}s: {e}")
+                logger.error(f"Could not parse fast analysis: {e}")
+
+            # Unusable output — ask once more (sampling a little differently)
+            if attempt == 0:
+                logger.warning("All parse methods failed, retrying inference...")
 
         return ActivityRecord(
             app_name=app_name_hint or "unknown",

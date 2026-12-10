@@ -11,8 +11,8 @@ Repository-local durable knowledge lives in this plain Markdown bundle.
 - Upstream: `ayushh0110/ScreenMind` (default branch `main`). The fork tracks it.
 - Keep this index lean; link focused notes for verified facts, decisions and gotchas.
 - Never store secrets, screenshots or captured screen text here.
-- Workspace-wide notes, including how this fork runs locally, live in
-  `C:/ws/okf/tools-windows/screenmind.md`.
+- Notes on how the owner runs this fork locally live in the owner's private
+  workspace knowledge base, not in this public repo.
 
 ## Notes
 

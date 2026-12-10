@@ -319,7 +319,7 @@ class Settings(BaseSettings):
                              "put the key in REMOTE_API_KEY instead")
         if parts.scheme not in ("http", "https") or not parts.hostname:
             raise ValueError("REMOTE_BASE_URL must be an http(s) URL like "
-                             f"https://host/v1 or http://127.0.0.1:8787/v1, got {v!r}")
+                             f"https://host/v1 or http://127.0.0.1:8080/v1, got {v!r}")
         try:
             parts.port
         except ValueError:
@@ -431,7 +431,7 @@ class Settings(BaseSettings):
     # ── Privacy & Security ────────────────────────────────────────────────
     sensitive_filter_enabled: bool = Field(default=True, description="Filter sensitive data (credit cards, SSNs, API keys) from captured text")
     sensitive_filter_types: str = Field(default="credit_card,ssn,api_key,jwt,password", description="Comma-separated filter types")
-    dashboard_pin_hash: str = Field(default="", description="SHA-256 hash of dashboard PIN (empty = no lock)")
+    dashboard_pin_hash: str = Field(default="", description="Salted PBKDF2-SHA256 hash of the dashboard PIN, 'salt$hash' (empty = no lock)")
     dashboard_lock_timeout: int = Field(default=30, description="Minutes before dashboard auto-locks")
     encryption_enabled: bool = Field(default=False, description="Encrypt screenshots at rest (AES via OS keyring)")
 
@@ -446,6 +446,12 @@ class Settings(BaseSettings):
     # ── Server ───────────────────────────────────────────────────────────
     api_host: str = Field(default="127.0.0.1", description="API bind host")
     api_port: int = Field(default=7777, description="API bind port")
+    allowed_hosts: str = Field(
+        default="",
+        description="Extra host names the dashboard can be opened by, comma-separated "
+                    "(e.g. a LAN or Tailscale name when api_host is 0.0.0.0). localhost and "
+                    "IP addresses always work; other names are refused (DNS rebinding).",
+    )
 
     # ── Internal State ────────────────────────────────────────────────────
     setup_complete: bool = Field(default=False, description="Whether first-run setup is complete")
@@ -497,6 +503,11 @@ class Settings(BaseSettings):
         if not self.blocked_apps:
             return []
         return [a.strip().lower() for a in self.blocked_apps.split(",") if a.strip()]
+
+    @property
+    def allowed_hosts_list(self) -> List[str]:
+        """Parsed extra host names (lowercase) the API answers to."""
+        return [h.strip().lower() for h in self.allowed_hosts.split(",") if h.strip()]
 
     @property
     def heavy_apps_list(self) -> List[str]:

@@ -70,7 +70,7 @@
 
 - **Three Analysis Modes** — Accurate (~76s, deep thinking + layout), Balanced (~40s, thinking), or Fast (~12s, no thinking). You choose.
 - **Per-App pHash Cache** — 3-tier caching with app-aware staleness. Communication apps refresh faster than IDEs. Significantly fewer inference calls.
-- **Chat-First GPU Priority** — Chat cancels in-flight analysis instantly. GPU freed in <1s.
+- **Chat-First GPU Priority** — Chat cancels in-flight screenshot analysis (GPU freed in <1s) and new analysis waits until the answer is done.
 - **Parallel Pipeline** — Dev context detection and embedding generation run concurrently (~2-3s savings per frame).
 - **Auto-Pause Heavy Apps** — Games, video editors, 3D software detected → capture pauses automatically.
 
@@ -80,6 +80,7 @@
 - **Sensitive Data Filter** — Auto-redacts credit cards, SSNs, API keys, passwords before storage.
 - **Encryption at Rest** — AES encryption for screenshots (Fernet, key in the OS keyring).
 - **Dashboard PIN Lock** — Salted PBKDF2 PIN, session-based auth with configurable auto-lock timeout.
+- **Cross-Site Protection** — The local API refuses requests other websites make through your browser (Origin and Host checks, JSON-only writes), so a page you visit can't change settings or read your timeline.
 - **Incognito Mode** — One click: no captures, no bookmarks, no meeting recording.
 - **Data Retention** — Screenshots, recordings and history older than N days (default 7) are deleted automatically.
 
@@ -309,9 +310,9 @@ The Gemini models may not have a free tier, so continuous screenshot analysis ma
 
 ```bash
 GEMMA_MODE=remote
-REMOTE_BASE_URL=http://127.0.0.1:8787/v1
+REMOTE_BASE_URL=https://your-gateway.example/v1
 REMOTE_API_KEY=your-gateway-key
-REMOTE_MODEL=gemini-4-neon
+REMOTE_MODEL=your-model-name
 ```
 
 **Which reasoning effort?** Gemini 4 models always think, and the thinking counts against the reply length. A screenshot analysis in `fast` mode gets only 500 tokens. Start with `REMOTE_REASONING_EFFORT=low`: it is fast, cheap and leaves room for the JSON reply. Use `medium` for better chat and summary answers. Use `high` or `xhigh` (Neon and Hydrogen only) only when you need it, because they are slower and cost more. Leave it unset to use the model's default.
@@ -530,6 +531,8 @@ Claude Code, Cursor and VS Code setup: see [**MCP_SETUP.md**](MCP_SETUP.md).
 
 Full Swagger docs at `http://127.0.0.1:7777/docs`
 
+Requests with a body must send JSON (`Content-Type: application/json`). The API only answers to `localhost`, IP addresses and names in `ALLOWED_HOSTS`, and refuses writes that other websites send through your browser; scripts, the MCP server and the agent SDK work as before.
+
 ### Key Endpoints
 
 | Method | Endpoint | Description |
@@ -553,7 +556,7 @@ Full Swagger docs at `http://127.0.0.1:7777/docs`
 | `POST` | `/api/models/pull` | Download a model variant and start it |
 | `POST` | `/api/models/delete` | Delete a downloaded model variant |
 | `POST` | `/api/capture/pause` · `/api/capture/resume` | Pause / resume capture |
-| `POST` | `/api/capture/bookmark` | Bookmarked screenshot now (refused in incognito) |
+| `POST` | `/api/capture/bookmark` | Bookmarked screenshot now (refused in incognito or while a blocked app is in front) |
 | `POST` | `/api/incognito/toggle` | Toggle incognito mode |
 | `POST` | `/api/shutdown` | Graceful shutdown (localhost only) |
 
@@ -707,6 +710,7 @@ ScreenMind/
 │   │
 │   ├── api/                      # REST API + dashboard
 │   │   ├── server.py             # FastAPI app + PIN middleware
+│   │   ├── request_guard.py      # Refuses cross-site requests (CSRF, DNS rebinding)
 │   │   ├── dependencies.py       # Shared state for routes
 │   │   ├── serializers.py        # Response shaping for the dashboard
 │   │   ├── routes/               # 16 route modules
@@ -735,13 +739,13 @@ ScreenMind/
 | **llama-server not found** | Auto-downloads correct binary from GitHub releases (CUDA/CPU auto-detected). Checks disk space first. |
 | **External llama-server running** | Auto-detects and adopts the server at `LLAMA_SERVER_HOST` — no local llama-server binary needed, and one started (or swapped to another model) after ScreenMind is picked up within ~10s. Known models show as active; unknown models show amber warning. ScreenMind won't start or switch its own server while it runs. |
 | **Model not downloaded** | Model Hub shows lock screen with download cards. Progress tracked in UI. Chat/Summary locked until ready. |
-| **GPU out of memory** | Detects OOM, retries with delay, re-queues on persistent failure. |
+| **Analysis fails** | Connection problems and server errors are retried up to 3 times with a delay; requests llama-server rejects aren't. The capture is then marked failed and backfilled later (one attempt per pass, waiting 30s → 10 min after failures). |
 | **Duplicate frames** | pHash dedup skips identical screenshots (threshold: 8 hamming distance). |
 | **Stale queue items** | Captures >3 min old auto-skipped. Backfilled during idle. |
-| **App in blocklist** | Silently skips — no screenshot saved. |
+| **App in blocklist** | Silently skips — no screenshot saved, bookmarks included. |
 | **Meeting app closed** | Process-alive check (native apps) + silence detection + 5-min timeout away from the meeting. |
 | **Voice transcription fails** | Audio + screenshot saved regardless. Playable in the Memos tab, and can be re-transcribed later. `<unusedN>` garbage tokens auto-stripped. |
-| **Chat during analysis** | Cancels in-flight inference, frees GPU in <1s, re-queues analysis. |
+| **Chat during analysis** | Cancels in-flight screenshot analysis, frees GPU in <1s, re-queues it; new analysis waits until the answer is done. Transcription and summaries are never cancelled. |
 | **Re-analyze triggered** | Full context (app name, title, URLs) passed — same quality as original analysis. |
 | **Crash recovery** | Stale meetings cleaned on startup. Unanalyzed entries backfilled. Capture pause state persisted. |
 | **Corrupt settings file** | `settings.json` is written atomically; an unreadable file is kept as `settings.json.corrupt-<timestamp>` instead of being overwritten. |

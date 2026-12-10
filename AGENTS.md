@@ -41,10 +41,10 @@ Test:
 python -m pytest -q
 ```
 
-Healthy output (verified 2026-12-10, Python 3.11):
+Healthy output (verified 2026-12-10 after the upstream 0.3.0 sync, Python 3.11):
 
 ```text
-833 passed, 6 skipped, 1 warning in 23.76s
+986 passed, 6 skipped, 1 warning in 32.80s
 ```
 
 Lint (no bare `print()` in source):
@@ -71,7 +71,8 @@ Release build (PyPI, on `v*` tags only, see `.github/workflows/publish.yml`):
 python -m pip install build && python -m build
 ```
 
-The tag must match `__version__` in `screenmind/__init__.py`.
+The tag must match `__version__` in `screenmind/__init__.py`. In this fork the
+publish job is skipped: only upstream has a PyPI trusted publisher.
 
 ## Constraints
 
